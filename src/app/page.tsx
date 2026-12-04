@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import HomeGallery from "@/components/HomeGallery";
 import HomeCloset from "@/components/HomeCloset";
@@ -68,8 +68,10 @@ function HomeContent() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const { photos, loading } = usePhotos();
-  const [query] = useState("");
-  const [moodKeys] = useState<string[]>([]);
+  // [P2-2] 홈 인라인 검색이 빠지면서 항상 빈 값 — setter 없는 state로 두면 어딘가에서 바뀌는
+  // 값처럼 보이니 상수로 정리(소피 리뷰).
+  const query = "";
+  const moodKeys: string[] = [];
   // FEAT-030: 남/녀 토글 제거 — genderFilter는 store에서 "male"로 고정돼 있음(향후 재활성화 대비 유지).
   const { genderFilter, recordView } = useMoodStore();
   const genderedPhotos = useMemo(
@@ -98,10 +100,27 @@ function HomeContent() {
   const [customApplied, setCustomApplied] = useState<Affinity>(() => parseCustomFromParams(searchParams));
   const customActive = Object.values(customApplied).some((v) => v > 0);
 
+  const lastSyncedQsRef = useRef<string | null>(null);
   useEffect(() => {
     const qs = buildFilterParams(applied, customApplied).toString();
+    lastSyncedQsRef.current = qs;
     router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
   }, [applied, customApplied, pathname, router]);
+
+  // [P2-1] 홈에 있는 채로 하단 탭의 "홈"(`/`)을 다시 누르면 같은 라우트라 마운트는 안 되고
+  // 주소만 쿼리 없는 "/"로 바뀐다 — 위 effect는 applied가 그대로면 안 돌아서, 화면엔 필터가
+  // 남은 채 주소만 빈 상태가 되고 있었다(소피 리뷰). searchParams가 우리가 직접 쓴 값과
+  // 달라지면(홈 탭 재클릭 등 외부 네비게이션) 그 쿼리 기준으로 상태를 다시 맞춘다 — FEAT-031의
+  // "하단 탭 이동은 맨 위에서 시작" 방향과 같게, 홈 탭 재클릭은 필터 초기화로 본다.
+  useEffect(() => {
+    const currentQs = searchParams.toString();
+    if (currentQs === lastSyncedQsRef.current) return;
+    lastSyncedQsRef.current = currentQs;
+    setApplied(parseFiltersFromParams(searchParams));
+    const nextCustom = parseCustomFromParams(searchParams);
+    setCustomApplied(nextCustom);
+    setCustomDraft(nextCustom);
+  }, [searchParams]);
   // 버그 수정(로직 설명 중 발견): 커스텀이 켜져도 TPO·무드는 계속 AND로 걸려야 하는데(규칙 3),
   // genderedPhotos 전체를 그대로 랭킹해버려서 TPO·무드 칩에 숫자가 남아있어도 실제로는 적용
   // 안 되고 있었다 — 먼저 TPO·무드로 거르고(스타일은 커스텀이 대체하므로 비움) 그 안에서만
