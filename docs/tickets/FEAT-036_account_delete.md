@@ -106,7 +106,7 @@ Auth 사용자 삭제는 service role이 필요하다. API Route는 `build:cap`�
 3. 테스트 계정(test@example.com) 탈퇴, 2026-11-27 로컬 웹: 탈퇴 전 `auth.users` 1 · `events` 53 · `user_taste` 1 · `user_actions` 0 · `photos` 0 → 탈퇴 후 모두 0. 올린 사진이 없는 계정이라 Storage 파일 · `photos` 행 삭제는 미확인
 4. DDL 적용(2026-11-27, 서영 · 대시보드): `pg_policies`에 `uploads_owner_delete`(DELETE), `delete_my_account` 실행 권한은 `postgres` · `authenticated` · `service_role`(anon 없음)
 5. 올린 사진 삭제(코드 근거, 사진 올린 계정 탈퇴는 미실행 — AI 태깅 비용): `deleteAccount()`가 `uploaded_by` 본인 행의 `uploads` 파일을 먼저 지우고 지운 개수가 모자라면 중단, `delete_my_account()`가 `photos` 행을 지운다. 홈 · 검색은 `src/lib/photos.ts`에서 `photos` 테이블을 읽으므로 행이 없으면 나오지 않는다
-6. 기기 저장소 삭제(리뷰 반영): `tsc` 통과. 탈퇴 후 `mood.*` 키 삭제 · 새로고침 · 완료 토스트는 화면 확인 전
+6. 기기 저장소 삭제(리뷰 반영), 2026-12-04 로컬 웹(test1234@example.com): 탈퇴 전 ♡ 7 · 옷장 1 → 탈퇴 후 홈으로 새로 불러오고 `mood.savedPhotos.v1` · `mood.owned.v1` · `mood.affinity.v1` 빈 값, `mood.uid.v1` 새로 발급, 로그인 세션 없음, 나의 공간 비회원 화면. 완료 토스트 "탈퇴가 완료됐어요." 표시
 7. Step 4 문구: 로컬 웹 `/terms` · `/privacy`에서 약관 제12조 1항 · 처리방침 제7조 · 제8조 새 문구 렌더 확인
 
 ---
