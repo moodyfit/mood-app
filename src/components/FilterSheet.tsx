@@ -82,6 +82,10 @@ export default function FilterSheet({
       else next.add(key);
       return { ...prev, [tab]: next };
     });
+    // [P1-1] 체크박스와 커스텀 슬라이더는 서로 대체 — 스타일 체크박스를 고르는 순간(적용 전)
+    // 커스텀 쪽을 바로 비운다. 적용 시점에만 비우면 customDraft가 남아 있다가 다음에 체크박스로
+    // 적용해도 계속 슬라이더 모드로 라우팅되는 문제가 있었음(소피 리뷰).
+    if (tab === "style" && customHasWeight) onCustomChange({});
   }
 
   function resetTab() {
@@ -173,7 +177,11 @@ export default function FilterSheet({
                       min={0}
                       max={100}
                       value={customDraft[cat.mood] ?? 0}
-                      onChange={(e) => onCustomChange({ ...customDraft, [cat.mood]: Number(e.target.value) })}
+                      onChange={(e) => {
+                        onCustomChange({ ...customDraft, [cat.mood]: Number(e.target.value) });
+                        // [P1-1] 반대 방향: 슬라이더를 움직이는 순간 스타일 체크박스 선택을 비운다.
+                        if (draft.style.size > 0) setDraft((prev) => ({ ...prev, style: new Set() }));
+                      }}
                       className="w-full"
                     />
                   </div>
