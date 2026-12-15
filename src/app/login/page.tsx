@@ -13,9 +13,6 @@ const COPY = {
   reset: { title: "비밀번호 재설정", desc: "가입한 이메일로 재설정 링크를 보내줄게.", cta: "재설정 메일 보내기", toggle: "로그인으로 돌아가기" },
 } as const;
 
-// 앱 빌드에서는 카카오 버튼을 뺀다 — 카카오 웹 리다이렉트가 앱으로 돌아오지 못한다
-const APP_BUILD = process.env.BUILD_TARGET === "capacitor";
-
 // 로그인/회원가입 — 이메일+비밀번호(Supabase Auth). 로그인 순간 익명 취향이 계정으로 병합됨.
 export default function LoginPage() {
   const router = useRouter();
@@ -81,8 +78,12 @@ export default function LoginPage() {
     } catch {
       /* 돌아온 뒤 자동 이동만 빠진다 */
     }
+    setKakaoReturn(true); // 앱은 페이지가 다시 열리지 않아 위 표시를 읽을 기회가 없다
     const res = await signInWithKakao();
-    if (res.error) setMsg(res.error);
+    if (res.error) {
+      setKakaoReturn(false);
+      setMsg(res.error);
+    }
   }
 
   // 이미 로그인 상태면 안내. 카카오에서 막 돌아온 경우는 안내 없이 나의 공간으로 넘어간다.
@@ -228,7 +229,7 @@ export default function LoginPage() {
         </button>
       )}
 
-      {mode !== "reset" && !APP_BUILD && (
+      {mode !== "reset" && (
         <>
           <div className="mt-6 flex items-center gap-3 text-[12px] text-ink-soft">
             <span className="h-px flex-1 bg-line" />
