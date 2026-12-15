@@ -18,6 +18,16 @@ export function getSupabase(): SupabaseClient | null {
 
 let pkceCached: SupabaseClient | null = null;
 
+// 로그인 도중 앱이 꺼져도 이어가도록 검증값만 기기에 둔다. 세션은 getSupabase() 쪽에만 저장한다.
+const isVerifier = (key: string) => key.endsWith("-code-verifier");
+const verifierStorage = {
+  getItem: (key: string) => (isVerifier(key) ? localStorage.getItem(key) : null),
+  setItem: (key: string, value: string) => {
+    if (isVerifier(key)) localStorage.setItem(key, value);
+  },
+  removeItem: (key: string) => localStorage.removeItem(key),
+};
+
 /** 앱 카카오 로그인 전용. 앱 전체를 PKCE로 바꾸면 재설정 메일을 다른 브라우저에서 열 때 실패한다. */
 export function getPkceSupabase(): SupabaseClient | null {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -28,7 +38,7 @@ export function getPkceSupabase(): SupabaseClient | null {
       auth: {
         flowType: "pkce",
         storageKey: "mood.kakaoPkce",
-        persistSession: false,
+        storage: verifierStorage,
         autoRefreshToken: false,
         detectSessionInUrl: false,
       },

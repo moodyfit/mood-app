@@ -17,7 +17,7 @@ import { haptic } from "./haptic";
 import { trackEvent, syncTaste, fetchTaste, type EventType } from "./track";
 import { Capacitor } from "@capacitor/core";
 import { getPkceSupabase, getSupabase } from "./supabase";
-import { signInWithKakaoApp } from "./kakaoApp";
+import { listenKakaoReturn, signInWithKakaoApp } from "./kakaoApp";
 import { getConfig, fetchConfig } from "./config";
 
 export interface AuthUser {
@@ -324,6 +324,8 @@ export function MoodProvider({ children }: { children: React.ReactNode }) {
         setUser(null);
       }
     });
+    const pkce = Capacitor.isNativePlatform() ? getPkceSupabase() : null;
+    if (pkce) listenKakaoReturn(sb, pkce); // 위 구독보다 뒤여야 이어서 마친 로그인도 취향이 합쳐진다
     return () => sub.subscription.unsubscribe();
   }, []);
 
