@@ -38,10 +38,10 @@ export function trackEvent(userId: string | null, type: EventType, payload: Even
 }
 
 /** 취향 상태 스냅샷을 서버에 upsert(영속·크로스세션 복구·로그인 병합 대비). */
-export function syncTaste(userId: string | null, moodVector: Affinity, savedPhotoIds: string[]): void {
+export async function syncTaste(userId: string | null, moodVector: Affinity, savedPhotoIds: string[]): Promise<boolean> {
   const sb = getSupabase();
-  if (!sb || !userId) return;
-  void sb
+  if (!sb || !userId) return false;
+  const { error } = await sb
     .from("user_taste")
     .upsert(
       {
@@ -51,8 +51,8 @@ export function syncTaste(userId: string | null, moodVector: Affinity, savedPhot
         updated_at: new Date().toISOString(),
       },
       { onConflict: "user_id" }
-    )
-    .then(undefined, () => {});
+    );
+  return !error;
 }
 
 export interface ServerTaste {

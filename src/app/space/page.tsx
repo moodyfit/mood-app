@@ -9,7 +9,7 @@ import WithdrawModal from "@/components/WithdrawModal";
 import { MOODS } from "@/lib/moods";
 import { fetchPhotoProducts, photoUrl } from "@/lib/photos";
 import type { Product } from "@/lib/types";
-import { useMoodStore, WITHDRAWN_KEY } from "@/lib/store";
+import { stashKey, useMoodStore, WITHDRAWN_KEY } from "@/lib/store";
 
 /**
  * 나의 공간 — 취향 카드 + 내 취향 코디 + 내 옷장 + 계정.
@@ -104,7 +104,7 @@ export default function SpacePage() {
             await signOut();
             // 기기에 남은 취향 · 옷장까지 지우고, 메모리 상태도 비우려고 새로 불러온다
             Object.keys(localStorage)
-              .filter((k) => k.startsWith("mood."))
+              .filter((k) => k.startsWith("mood.") && (!k.startsWith(stashKey("")) || k === stashKey(user.id))) // 다른 회원의 보관분은 남긴다
               .forEach((k) => localStorage.removeItem(k));
             sessionStorage.setItem(WITHDRAWN_KEY, "1");
             location.replace("/");
