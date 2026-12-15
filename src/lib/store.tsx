@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { User } from "@supabase/supabase-js";
 import type { Affinity, MoodKey, OwnedItem, SaveRecord } from "./types";
 import { TASTE_CARD_THRESHOLD } from "./taste";
 import { MOODS, resolveMoods } from "./moods";
@@ -110,7 +111,53 @@ const K_DISC = "mood.discovered.v1"; // C7 '발견' 결 (스크린샷 입주)
 const K_BODY = "mood.bodyProfile.v1"; // 영상(룩북) 탭 — 신체 프로필(고정 검색축·락인)
 const K_UID = "mood.uid.v1"; // 익명 기기 신원(개인화 서버 적재 키. 로그인 도입 시 병합)
 const K_GENDER_FILTER = "mood.genderFilter.v1"; // 회의록(2026-10-08) 남/녀 토글 — v3(#20) 이후 남녀 코디가 섞여 나오는 문제
+const K_OWNER = "mood.owner.v1"; // 기기에 있는 취향 · 옷장의 주인(회원 id). 없으면 비회원이 쌓은 것
+export const stashKey = (uid: string) => `mood.stash.${uid}`; // 로그아웃한 회원의 보관분
 export const WITHDRAWN_KEY = "moodfit:withdrawn"; // 탈퇴 직후 새로고침된 홈에서 완료 토스트를 띄우는 표시
+
+const TASTE_KEYS = [K_SAVED_PHOTOS, K_AFFINITY, K_AFFINITY_TS]; // 서버(user_taste)에도 있다
+const DEVICE_ONLY_KEYS = [K_LIKED_MOODS, K_OWNED, K_DISC, K_SEARCH, K_BODY, K_CARD, K_SCAN, K_DOT]; // 지우면 되돌릴 수 없다
+
+/** 회원의 기기 데이터를 보관하고 비운다. 취향은 서버에 저장됐는지 모를 때만 함께 보관한다. */
+function stashDevice(owner: string, withTaste: boolean): void {
+  const kept: Record<string, string> = {};
+  for (const k of withTaste ? [...DEVICE_ONLY_KEYS, ...TASTE_KEYS] : DEVICE_ONLY_KEYS) {
+    const v = localStorage.getItem(k);
+    if (v !== null) kept[k] = v;
+  }
+  localStorage.setItem(stashKey(owner), JSON.stringify(kept));
+  for (const k of [...DEVICE_ONLY_KEYS, ...TASTE_KEYS, K_OWNER]) localStorage.removeItem(k);
+}
+
+/** 기기 데이터를 uid의 것으로 만든다. 비회원이 쌓은 것은 보관분에 더하고, 다른 회원의 것은 섞지 않고 보관한다. 이미 uid의 것이면 false. */
+function adoptDevice(uid: string): boolean {
+  const owner = localStorage.getItem(K_OWNER);
+  if (owner === uid) return false;
+  if (owner) stashDevice(owner, true);
+  const kept = JSON.parse(localStorage.getItem(stashKey(uid)) ?? "{}") as Record<string, string>;
+  const put = (k: string, v: unknown) => localStorage.setItem(k, JSON.stringify(v));
+  const join = <T,>(k: string, id: (x: T) => string): T[] => {
+    const all = [...JSON.parse(kept[k] ?? "[]"), ...JSON.parse(localStorage.getItem(k) ?? "[]")] as T[];
+    return Array.from(new Map(all.map((x) => [id(x), x])).values());
+  };
+  put(K_LIKED_MOODS, join<SaveRecord>(K_LIKED_MOODS, (x) => x.moodKey));
+  put(K_OWNED, join<OwnedItem>(K_OWNED, (x) => x.id));
+  put(K_DISC, join<DiscoveredItem>(K_DISC, (x) => `${x.id}-${x.at}`).sort((a, b) => b.at - a.at).slice(0, 24));
+  put(K_SAVED_PHOTOS, join<string>(K_SAVED_PHOTOS, (x) => x));
+  const counts = JSON.parse(kept[K_SEARCH] ?? "{}") as Record<string, number>;
+  for (const [q, n] of Object.entries(JSON.parse(localStorage.getItem(K_SEARCH) ?? "{}") as Record<string, number>))
+    counts[q] = (counts[q] ?? 0) + n;
+  put(K_SEARCH, counts);
+  if (kept[K_AFFINITY]) {
+    const now = JSON.parse(localStorage.getItem(K_AFFINITY) ?? "{}") as Affinity;
+    put(K_AFFINITY, mergeAffinity(decayAffinity(JSON.parse(kept[K_AFFINITY]), Number(kept[K_AFFINITY_TS] ?? NaN)), now));
+    localStorage.setItem(K_AFFINITY_TS, String(Date.now()));
+  }
+  for (const k of [K_BODY, K_CARD, K_SCAN, K_DOT]) if (kept[k]) localStorage.setItem(k, kept[k]);
+  localStorage.setItem(K_OWNER, uid);
+  localStorage.removeItem(stashKey(uid));
+  return true;
+}
 
 /** 피드 성별 필터. "all"이면 photos.gender 무관 전부 노출(기존 동작). */
 export type GenderFilter = "all" | "male" | "female";
@@ -205,45 +252,61 @@ export function MoodProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const userIdRef = useRef<string | null>(null); // 현재 신원(로그인 시 auth id, 아니면 익명 id)
   const anonIdRef = useRef<string | null>(null); // 익명 id(로그아웃 시 복귀용)
+  const tasteLoadedRef = useRef<string | null>(null); // 서버 취향을 읽어 온 회원 id — 읽기 전에는 서버에 쓰지 않는다
   // 병합/동기화 콜백에서 최신 상태를 읽기 위한 미러 ref(클로저 stale 방지)
   const affinityRef = useRef<Affinity>({});
   const savedRef = useRef<string[]>([]);
   affinityRef.current = affinity;
   savedRef.current = likedPhotoIds;
 
+  const unsavedRef = useRef<object | null>(null); // 서버에 저장됐다고 확인되지 않은 마지막 쓰기
+  const saveTaste = useCallback((id: string, aff: Affinity, saved: string[]) => {
+    const write = {};
+    unsavedRef.current = write;
+    syncTaste(id, aff, saved)
+      .then((ok) => {
+        if (ok && unsavedRef.current === write) unsavedRef.current = null;
+      })
+      .catch(() => {});
+  }, []);
+
   // 초기 로드 (localStorage)
   useEffect(() => {
-    try {
-      // 캐논 6축에 없는 스테일 키(옛 버전 localStorage 잔재)는 로드 시 제거 → self-heal
-      const s = localStorage.getItem(K_LIKED_MOODS);
-      if (s) setLikedMoods((JSON.parse(s) as SaveRecord[]).filter((r) => isKnownMood(r.moodKey)));
-      const sp = localStorage.getItem(K_SAVED_PHOTOS);
-      if (sp) setLikedPhotoIds(JSON.parse(sp) as string[]);
-      const a = localStorage.getItem(K_AFFINITY);
-      if (a) {
-        const raw = JSON.parse(a) as Affinity;
-        const known = Object.fromEntries(Object.entries(raw).filter(([k]) => isKnownMood(k)));
-        // 감쇠(affinity 누적 모델): 타임스탬프 없으면(배포 전 기존 유저) 감쇠 없이 그대로 쓰고 지금 시각으로 새로 기록.
-        const tsRaw = localStorage.getItem(K_AFFINITY_TS);
-        setAffinity(tsRaw ? decayAffinity(known, Number(tsRaw)) : known);
+    // 로그인 · 로그아웃으로 기기 데이터가 바뀌면 다시 부른다
+    const loadLocal = () => {
+      try {
+        // 캐논 6축에 없는 스테일 키(옛 버전 localStorage 잔재)는 로드 시 제거 → self-heal
+        const s = localStorage.getItem(K_LIKED_MOODS);
+        setLikedMoods(s ? (JSON.parse(s) as SaveRecord[]).filter((r) => isKnownMood(r.moodKey)) : []);
+        const sp = localStorage.getItem(K_SAVED_PHOTOS);
+        setLikedPhotoIds(sp ? (JSON.parse(sp) as string[]) : []);
+        const a = localStorage.getItem(K_AFFINITY);
+        if (a) {
+          const raw = JSON.parse(a) as Affinity;
+          const known = Object.fromEntries(Object.entries(raw).filter(([k]) => isKnownMood(k)));
+          // 감쇠(affinity 누적 모델): 타임스탬프 없으면(배포 전 기존 유저) 감쇠 없이 그대로 쓰고 지금 시각으로 새로 기록.
+          const tsRaw = localStorage.getItem(K_AFFINITY_TS);
+          setAffinity(tsRaw ? decayAffinity(known, Number(tsRaw)) : known);
+        } else setAffinity({});
+        const q = localStorage.getItem(K_SEARCH);
+        setSearchCounts(q ? JSON.parse(q) : {});
+        const o = localStorage.getItem(K_OWNED);
+        setWardrobeItems(o ? JSON.parse(o) : []);
+        setCardEverIssued(localStorage.getItem(K_CARD) === "1");
+        setScanDone(localStorage.getItem(K_SCAN) === "1");
+        setSpaceDot(localStorage.getItem(K_DOT) === "1");
+        const d = localStorage.getItem(K_DISC);
+        setDiscovered(d ? (JSON.parse(d) as DiscoveredItem[]).filter((x) => isKnownMood(x.moodKey)) : []);
+        const bp = localStorage.getItem(K_BODY);
+        setBodyProfileState(bp ? JSON.parse(bp) : {});
+        // FEAT-030: 토글 UI를 없애면서 복원도 멈춘다 — 안 멈추면 예전에 "여자"/"전체"를
+        // 선택했던 적 있는 기존 유저는 토글이 없어져도 그 값을 계속 복원해서 여자 사진이
+        // 새어 나간다. genderFilter는 항상 위 초기값("male")으로 고정.
+      } catch {
+        /* ignore */
       }
-      const q = localStorage.getItem(K_SEARCH);
-      if (q) setSearchCounts(JSON.parse(q));
-      const o = localStorage.getItem(K_OWNED);
-      if (o) setWardrobeItems(JSON.parse(o));
-      setCardEverIssued(localStorage.getItem(K_CARD) === "1");
-      setScanDone(localStorage.getItem(K_SCAN) === "1");
-      setSpaceDot(localStorage.getItem(K_DOT) === "1");
-      const d = localStorage.getItem(K_DISC);
-      if (d) setDiscovered((JSON.parse(d) as DiscoveredItem[]).filter((x) => isKnownMood(x.moodKey)));
-      const bp = localStorage.getItem(K_BODY);
-      if (bp) setBodyProfileState(JSON.parse(bp));
-      // FEAT-030: 토글 UI를 없애면서 복원도 멈춘다 — 안 멈추면 예전에 "여자"/"전체"를
-      // 선택했던 적 있는 기존 유저는 토글이 없어져도 그 값을 계속 복원해서 여자 사진이
-      // 새어 나간다. genderFilter는 항상 위 초기값("male")으로 고정.
-    } catch {
-      /* ignore */
-    }
+    };
+    loadLocal();
 
     // 익명 신원 확보(없으면 발급·영속). 개인화 서버 적재 키.
     let uid: string | null = null;
@@ -261,19 +324,39 @@ export function MoodProvider({ children }: { children: React.ReactNode }) {
     setHydrated(true);
     void fetchConfig(); // 개인화 파라미터(가중치·포화·다양성) 서버값 반영
 
-    // 서버 취향 복구 — 로컬이 비었을 때만 하이드레이트(로컬 우선, 세션 내 최신 보존)
-    const hydrateTaste = async (forId: string | null) => {
-      const t = await fetchTaste(forId);
-      if (!t) return;
-      if (t.mood_vector && Object.keys(t.mood_vector).length > 0) {
-        const clean = Object.fromEntries(Object.entries(t.mood_vector).filter(([k]) => isKnownMood(k)));
-        // 감쇠(affinity 누적 모델): 서버 updated_at 기준으로 얼마나 오래됐는지 반영.
-        const decayed = t.updated_at ? decayAffinity(clean, new Date(t.updated_at).getTime()) : clean;
-        setAffinity((prev) => (Object.keys(prev).length > 0 ? prev : decayed));
+    // 병합: 계정 서버 취향 ∪ 현재(익명) 로컬 취향 → 로컬 반영 + 계정으로 저장. 실패하면 다음 로그인 · 시작 때 다시 합친다
+    const mergeTaste = async (id: string) => {
+      const server = await fetchTaste(id);
+      if (userIdRef.current !== id) return; // 기다리는 사이 로그아웃
+      tasteLoadedRef.current = id;
+      // 감쇠(affinity 누적 모델): 서버 값도 updated_at 기준으로 감쇠해야 max 비교가 공정함
+      // (감쇠 안 된 서버 값이 항상 이겨버리는 문제 방지).
+      const serverAff =
+        server?.mood_vector && server.updated_at
+          ? decayAffinity(server.mood_vector, new Date(server.updated_at).getTime())
+          : (server?.mood_vector ?? {});
+      const mergedAff = mergeAffinity(serverAff, affinityRef.current);
+      const mergedSaved = Array.from(new Set([...(server?.saved_photo_ids ?? []), ...savedRef.current]));
+      setAffinity(mergedAff);
+      setLikedPhotoIds(mergedSaved);
+      saveTaste(id, mergedAff, mergedSaved);
+    };
+
+    // 신원을 회원으로 바꾸고 기기 데이터를 그 회원의 것으로 만든다. 새로 가져온 것이 있으면 true.
+    // 약관에 동의하기 전에는 합치지 않는다 — 동의하지 않고 나가면 비회원 취향이 그대로 남아야 한다
+    const enter = (u: User): boolean => {
+      const changed = userIdRef.current !== u.id;
+      userIdRef.current = u.id;
+      setUser(toAuthUser(u));
+      if (!toAuthUser(u).consented) return false;
+      let adopted = false;
+      try {
+        adopted = adoptDevice(u.id);
+      } catch {
+        /* 저장소 접근 불가 — 메모리의 취향만 쓴다 */
       }
-      if (Array.isArray(t.saved_photo_ids) && t.saved_photo_ids.length > 0) {
-        setLikedPhotoIds((prev) => (prev.length > 0 ? prev : (t.saved_photo_ids as string[])));
-      }
+      if (adopted || changed) loadLocal();
+      return adopted;
     };
 
     // 확인 메일 링크는 #…type=signup으로 열린다. Supabase가 해시를 지우기 전에 읽어 둔다.
@@ -284,52 +367,45 @@ export function MoodProvider({ children }: { children: React.ReactNode }) {
     sb.auth.getSession().then(({ data }) => {
       const u = data.session?.user;
       if (u) {
-        userIdRef.current = u.id;
-        setUser(toAuthUser(u));
-        void hydrateTaste(u.id);
+        enter(u);
+        if (toAuthUser(u).consented) mergeTaste(u.id).catch(() => {}); // 실패하면 기기 취향만 쓴다
       }
       // 비회원 취향은 서버에 두지 않는다(브라우저에만) — user_taste는 회원 행만 읽고 쓸 수 있다
     });
     const { data: sub } = sb.auth.onAuthStateChange((event, session) => {
       const u = session?.user;
       if (u) {
-        userIdRef.current = u.id;
-        setUser(toAuthUser(u));
+        const adopted = enter(u);
         if (event === "SIGNED_IN" && fromSignupLink) {
           fromSignupLink = false;
           showToast(SIGNUP_DONE);
           window.history.replaceState(null, "", window.location.pathname + window.location.search);
         }
-        if (event === "SIGNED_IN") {
-          // 병합: 계정 서버 취향 ∪ 현재(익명) 로컬 취향 → 로컬 반영 + 계정으로 저장
-          void (async () => {
-            const server = await fetchTaste(u.id);
-            // 감쇠(affinity 누적 모델): 서버 값도 updated_at 기준으로 감쇠해야 max 비교가 공정함
-            // (감쇠 안 된 서버 값이 항상 이겨버리는 문제 방지).
-            const serverAff =
-              server?.mood_vector && server.updated_at
-                ? decayAffinity(server.mood_vector, new Date(server.updated_at).getTime())
-                : (server?.mood_vector ?? {});
-            const mergedAff = mergeAffinity(serverAff, affinityRef.current);
-            const mergedSaved = Array.from(new Set([...(server?.saved_photo_ids ?? []), ...savedRef.current]));
-            setAffinity(mergedAff);
-            setLikedPhotoIds(mergedSaved);
-            syncTaste(u.id, mergedAff, mergedSaved);
-          })();
-        }
+        if (toAuthUser(u).consented && (event === "SIGNED_IN" || adopted)) mergeTaste(u.id).catch(() => {});
       } else {
-        userIdRef.current = anonIdRef.current; // 로그아웃 → 익명 신원 복귀
+        userIdRef.current = anonIdRef.current; // 로그아웃 → 익명 신원 복귀. 비우기보다 먼저여야 빈 취향이 계정에 저장되지 않는다
         setUser(null);
+        if (event !== "SIGNED_OUT") return;
+        try {
+          const owner = localStorage.getItem(K_OWNER);
+          if (owner) stashDevice(owner, tasteLoadedRef.current !== owner || unsavedRef.current !== null);
+        } catch {
+          /* 보관하지 못하면 비우지 않는다 */
+        }
+        tasteLoadedRef.current = null;
+        unsavedRef.current = null;
+        loadLocal();
       }
     });
     return () => sub.subscription.unsubscribe();
-  }, []);
+  }, [saveTaste]);
 
   // 취향 스냅샷 → 서버 upsert(영속·복구·로그인 병합 대비). 로컬 변경 시마다.
   useEffect(() => {
     if (!hydrated || !userIdRef.current || userIdRef.current === anonIdRef.current) return; // 비회원은 저장하지 않음
-    syncTaste(userIdRef.current, affinity, likedPhotoIds);
-  }, [affinity, likedPhotoIds, hydrated]);
+    if (tasteLoadedRef.current !== userIdRef.current) return;
+    saveTaste(userIdRef.current, affinity, likedPhotoIds);
+  }, [affinity, likedPhotoIds, hydrated, saveTaste]);
 
   // 감쇠(affinity 누적 모델) 타임스탬프 — affinity 자체가 바뀔 때만 갱신(다른 상태 변화에 안 섞이게 별도 effect).
   useEffect(() => {

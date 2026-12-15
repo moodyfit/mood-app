@@ -38,10 +38,10 @@ export function trackEvent(userId: string | null, type: EventType, payload: Even
 }
 
 /** 취향 상태 스냅샷을 서버에 upsert(영속·크로스세션 복구·로그인 병합 대비). */
-export function syncTaste(userId: string | null, moodVector: Affinity, savedPhotoIds: string[]): void {
+export async function syncTaste(userId: string | null, moodVector: Affinity, savedPhotoIds: string[]): Promise<boolean> {
   const sb = getSupabase();
-  if (!sb || !userId) return;
-  void sb
+  if (!sb || !userId) return false;
+  const { error } = await sb
     .from("user_taste")
     .upsert(
       {
@@ -51,8 +51,8 @@ export function syncTaste(userId: string | null, moodVector: Affinity, savedPhot
         updated_at: new Date().toISOString(),
       },
       { onConflict: "user_id" }
-    )
-    .then(undefined, () => {});
+    );
+  return !error;
 }
 
 export interface ServerTaste {
@@ -61,19 +61,15 @@ export interface ServerTaste {
   updated_at: string | null; // 감쇠 계산용(affinity 누적 모델) — 마지막 서버 갱신 시각
 }
 
-/** 로드 시 서버 취향 복구용(로컬이 비었을 때 하이드레이트). */
+/** 회원의 서버 취향. 저장된 취향이 없으면 null, 조회에 실패하면 throw — 둘을 섞으면 빈 값이 서버를 덮어쓴다. */
 export async function fetchTaste(userId: string | null): Promise<ServerTaste | null> {
   const sb = getSupabase();
   if (!sb || !userId) return null;
-  try {
-    const { data, error } = await sb
-      .from("user_taste")
-      .select("mood_vector,saved_photo_ids,updated_at")
-      .eq("user_id", userId)
-      .maybeSingle();
-    if (error || !data) return null;
-    return data as ServerTaste;
-  } catch {
-    return null;
-  }
+  const { data, error } = await sb
+    .from("user_taste")
+    .select("mood_vector,saved_photo_ids,updated_at")
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw error;
+  return data as ServerTaste | null;
 }
