@@ -15,7 +15,9 @@ import { MOODS, resolveMoods } from "./moods";
 import { dominantMood } from "./photos";
 import { haptic } from "./haptic";
 import { trackEvent, syncTaste, fetchTaste, type EventType } from "./track";
-import { getSupabase } from "./supabase";
+import { Capacitor } from "@capacitor/core";
+import { getPkceSupabase, getSupabase } from "./supabase";
+import { signInWithKakaoApp } from "./kakaoApp";
 import { getConfig, fetchConfig } from "./config";
 
 export interface AuthUser {
@@ -561,10 +563,16 @@ export function MoodProvider({ children }: { children: React.ReactNode }) {
     return { error: authError(error) };
   }, []);
 
-  // 성공하면 카카오로 페이지가 넘어갔다가 /login으로 돌아온다. 여기서는 출발 전 오류만 받는다.
+  // 웹: 성공하면 카카오로 페이지가 넘어갔다가 /login으로 돌아온다. 여기서는 출발 전 오류만 받는다.
+  // 앱: 페이지가 그대로 있고, 앱으로 돌아온 뒤의 결과까지 받는다.
   const signInWithKakao = useCallback(async (): Promise<AuthResult> => {
     const sb = getSupabase();
     if (!sb) return { error: NO_SERVER };
+    if (Capacitor.isNativePlatform()) {
+      const pkce = getPkceSupabase();
+      if (!pkce) return { error: NO_SERVER };
+      return { error: authError(await signInWithKakaoApp(sb, pkce)) };
+    }
     const { error } = await sb.auth.signInWithOAuth({
       provider: "kakao",
       options: { redirectTo: `${window.location.origin}/login` },
