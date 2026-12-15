@@ -50,6 +50,10 @@ carousel/
 릴스/
 /tagging/_v2_male_backup/
 
-# Capacitor 네이티브 프로젝트 — npx cap add 로 재생성 가능
-/ios/
-/android/
+# 앱 서명 파일
+*.jks
+*.keystore
+keystore.properties
+*.p12
+*.p8
+*.mobileprovision
