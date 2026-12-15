@@ -205,6 +205,7 @@ export function MoodProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const userIdRef = useRef<string | null>(null); // 현재 신원(로그인 시 auth id, 아니면 익명 id)
   const anonIdRef = useRef<string | null>(null); // 익명 id(로그아웃 시 복귀용)
+  const tasteLoadedRef = useRef<string | null>(null); // 서버 취향을 읽어 온 회원 id — 읽기 전에는 서버에 쓰지 않는다
   // 병합/동기화 콜백에서 최신 상태를 읽기 위한 미러 ref(클로저 stale 방지)
   const affinityRef = useRef<Affinity>({});
   const savedRef = useRef<string[]>([]);
@@ -264,6 +265,7 @@ export function MoodProvider({ children }: { children: React.ReactNode }) {
     // 서버 취향 복구 — 로컬이 비었을 때만 하이드레이트(로컬 우선, 세션 내 최신 보존)
     const hydrateTaste = async (forId: string | null) => {
       const t = await fetchTaste(forId);
+      tasteLoadedRef.current = forId;
       if (!t) return;
       if (t.mood_vector && Object.keys(t.mood_vector).length > 0) {
         const clean = Object.fromEntries(Object.entries(t.mood_vector).filter(([k]) => isKnownMood(k)));
@@ -286,7 +288,7 @@ export function MoodProvider({ children }: { children: React.ReactNode }) {
       if (u) {
         userIdRef.current = u.id;
         setUser(toAuthUser(u));
-        void hydrateTaste(u.id);
+        hydrateTaste(u.id).catch(() => {}); // 실패하면 기기 취향만 쓴다
       }
       // 비회원 취향은 서버에 두지 않는다(브라우저에만) — user_taste는 회원 행만 읽고 쓸 수 있다
     });
@@ -302,8 +304,9 @@ export function MoodProvider({ children }: { children: React.ReactNode }) {
         }
         if (event === "SIGNED_IN") {
           // 병합: 계정 서버 취향 ∪ 현재(익명) 로컬 취향 → 로컬 반영 + 계정으로 저장
-          void (async () => {
+          (async () => {
             const server = await fetchTaste(u.id);
+            tasteLoadedRef.current = u.id;
             // 감쇠(affinity 누적 모델): 서버 값도 updated_at 기준으로 감쇠해야 max 비교가 공정함
             // (감쇠 안 된 서버 값이 항상 이겨버리는 문제 방지).
             const serverAff =
@@ -315,7 +318,7 @@ export function MoodProvider({ children }: { children: React.ReactNode }) {
             setAffinity(mergedAff);
             setLikedPhotoIds(mergedSaved);
             syncTaste(u.id, mergedAff, mergedSaved);
-          })();
+          })().catch(() => {}); // 실패하면 다음 로그인 · 시작 때 다시 합친다
         }
       } else {
         userIdRef.current = anonIdRef.current; // 로그아웃 → 익명 신원 복귀
@@ -328,6 +331,7 @@ export function MoodProvider({ children }: { children: React.ReactNode }) {
   // 취향 스냅샷 → 서버 upsert(영속·복구·로그인 병합 대비). 로컬 변경 시마다.
   useEffect(() => {
     if (!hydrated || !userIdRef.current || userIdRef.current === anonIdRef.current) return; // 비회원은 저장하지 않음
+    if (tasteLoadedRef.current !== userIdRef.current) return;
     syncTaste(userIdRef.current, affinity, likedPhotoIds);
   }, [affinity, likedPhotoIds, hydrated]);
 
